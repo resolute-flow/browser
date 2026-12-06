@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell } = require("electron");
+const { app, BrowserWindow, Menu, shell, dialog } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 
@@ -13,6 +13,29 @@ const APP_ICON =
   [path.join(__dirname, "renderer", "icon.png"), path.join(__dirname, "build", "icon.png")].find((file) =>
     fs.existsSync(file)
   ) || undefined;
+
+/* O app de PC não pode morrer calado: qualquer falha na abertura fica anotada
+   num arquivo e aparece numa janela do Windows, em vez de a janela só sumir. */
+let logFile = "";
+function logLine(scope, error) {
+  try {
+    if (!logFile) logFile = path.join(app.getPath("userData"), "resoluteflow.log");
+    fs.appendFileSync(logFile, `${new Date().toISOString()} ${scope}: ${error?.stack || error}\n`);
+  } catch {
+    /* sem permissão de escrita: segue sem o registro */
+  }
+}
+
+function failToOpen(error) {
+  logLine("abertura", error);
+  dialog.showErrorBox(
+    "O ResoluteFlow não conseguiu abrir",
+    `${error?.message || error}\n\nDetalhes em: ${logFile || "resoluteflow.log"}`
+  );
+  app.exit(1);
+}
+
+process.on("uncaughtException", failToOpen);
 
 /* sites recusam o agente do Electron; anunciamos o Chromium puro */
 const PLATFORM_UA =
@@ -82,7 +105,15 @@ function createWindow() {
 
   if (bounds?.maximized) win.maximize();
   win.webContents.setUserAgent(USER_AGENT);
-  win.once("ready-to-show", () => win.show());
+  /* a janela aparece assim que a página pinta; se isso não acontecer em 4s
+     (site lento, driver de vídeo), ela aparece do mesmo jeito, nunca some */
+  const showTimer = setTimeout(() => {
+    if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+  }, 4000);
+  win.once("ready-to-show", () => {
+    clearTimeout(showTimer);
+    win.show();
+  });
 
   /* cada aba de site é um <webview>: só http(s), sem scripts privilegiados */
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
@@ -126,9 +157,18 @@ function createWindow() {
   });
 
   /* sem conexão: mostra a página de espera, que volta sozinha para o site */
-  win.webContents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
+  win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
     if (!isMainFrame || code === -3 || /^file:/i.test(String(url || ""))) return;
+    logLine("did-fail-load", `${code} ${description} ${url}`);
     win.loadFile(OFFLINE_PAGE).catch(() => {});
+  });
+
+  /* a página travou ou o processo dela caiu: recarrega em vez de deixar a
+     janela em branco ou fechar */
+  win.webContents.on("render-process-gone", (_event, details) => {
+    logLine("render-process-gone", details?.reason || "desconhecido");
+    if (!win || win.isDestroyed()) return;
+    win.loadURL(SITE_URL).catch(() => win.loadFile(OFFLINE_PAGE).catch(() => {}));
   });
 
   let timer = null;
@@ -194,9 +234,14 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
-  loadBounds();
-  buildMenu();
-  createWindow();
+  try {
+    loadBounds();
+    buildMenu();
+    createWindow();
+  } catch (error) {
+    failToOpen(error);
+    return;
+  }
   if (process.platform === "darwin" && app.dock) app.dock.setIcon(APP_ICON);
 
   app.on("activate", () => {

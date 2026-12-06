@@ -31,7 +31,7 @@ jobs:
 
       - name: Gerar o ResoluteFlow.exe
         working-directory: desktop
-        run: npx electron-builder --win portable --publish never
+        run: npx electron-builder --win nsis --publish never
 
       - name: Publicar o arquivo para download
         uses: softprops/action-gh-release@v2

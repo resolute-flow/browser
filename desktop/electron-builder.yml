@@ -13,11 +13,18 @@ directories:
 
 win:
   target:
-    - target: portable
+    - target: nsis
       arch: [x64]
   icon: build/icon.png
   publisherName: ResoluteFlow
   artifactName: ResoluteFlow.exe
+
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: true
+  shortcutName: ResoluteFlow
+  deleteAppDataOnUninstall: false
 
 mac:
   target: dmg
