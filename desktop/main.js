@@ -19,12 +19,19 @@ const APP_ICON =
 let logFile = "";
 function logLine(scope, error) {
   try {
-    if (!logFile) logFile = path.join(app.getPath("userData"), "resoluteflow.log");
+    if (!logFile) {
+      const base = process.env.APPDATA || app.getPath("userData");
+      logFile = path.join(base, "resoluteflow.log");
+    }
     fs.appendFileSync(logFile, `${new Date().toISOString()} ${scope}: ${error?.stack || error}\n`);
   } catch {
     /* sem permissão de escrita: segue sem o registro */
   }
 }
+
+/* primeira linha de toda abertura: se o programa não iniciar, este registro
+   mostra até onde ele chegou */
+logLine("inicio", `electron ${process.versions.electron} • windows ${process.getSystemVersion?.() || process.platform}`);
 
 function failToOpen(error) {
   logLine("abertura", error);
