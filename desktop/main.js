@@ -1,0 +1,248 @@
+const { app, BrowserWindow, Menu, shell } = require("electron");
+const path = require("node:path");
+const fs = require("node:fs");
+
+/* O app de PC é o próprio site. A janela abre a interface publicada do
+   ResoluteFlow — então trilho, abas, barra de endereço, nova aba, diretório,
+   ferramentas, editor, DevTools e cada detalhe são exatamente os do site, sem
+   cópia nenhuma que possa ficar para trás. */
+const SITE_URL = process.env.RF_SITE_URL || "https://resoluteflow.base44.app";
+const OFFLINE_PAGE = path.join(__dirname, "renderer", "index.html");
+/* o ícone que acompanha o app: janela, barra de tarefas, dock e menu */
+const APP_ICON =
+  [path.join(__dirname, "renderer", "icon.png"), path.join(__dirname, "build", "icon.png")].find((file) =>
+    fs.existsSync(file)
+  ) || undefined;
+
+/* sites recusam o agente do Electron; anunciamos o Chromium puro */
+const PLATFORM_UA =
+  {
+    win32: "Windows NT 10.0; Win64; x64",
+    darwin: "Macintosh; Intel Mac OS X 10_15_7",
+    linux: "X11; Linux x86_64",
+  }[process.platform] || "X11; Linux x86_64";
+const USER_AGENT = `Mozilla/5.0 (${PLATFORM_UA}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`;
+
+app.setName("ResoluteFlow");
+/* sem isto o Windows agrupa a janela com outro ícone na barra de tarefas */
+app.setAppUserModelId("flow.resolute.browser");
+
+let win = null;
+let storePath = "";
+let bounds = null;
+
+function loadBounds() {
+  storePath = path.join(app.getPath("userData"), "resoluteflow.json");
+  try {
+    const saved = JSON.parse(fs.readFileSync(storePath, "utf8")).window;
+    if (saved && Number.isFinite(saved.width) && saved.height >= 540 && saved.width >= 840) bounds = saved;
+  } catch {
+    /* primeira execução */
+  }
+}
+
+function saveBounds() {
+  if (!win) return;
+  const data = { window: { ...win.getBounds(), maximized: win.isMaximized() } };
+  try {
+    fs.writeFileSync(storePath, JSON.stringify(data));
+  } catch {
+    /* sem permissão de escrita: segue sem lembrar a janela */
+  }
+}
+
+function openExternal(url) {
+  if (/^https?:\/\//i.test(String(url || ""))) shell.openExternal(url);
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: bounds?.width || 1340,
+    height: bounds?.height || 860,
+    ...(bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) ? { x: bounds.x, y: bounds.y } : {}),
+    minWidth: 840,
+    minHeight: 540,
+    title: "ResoluteFlow",
+    icon: APP_ICON,
+    backgroundColor: "#05070d",
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      partition: "persist:resoluteflow",
+      preload: path.join(__dirname, "preload.js"),
+      /* o site roda dentro de um <webview>: é o Chromium desenhando a página
+         de verdade, sem cópia e sem proxy */
+      webviewTag: true,
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: true,
+    },
+  });
+
+  if (bounds?.maximized) win.maximize();
+  win.webContents.setUserAgent(USER_AGENT);
+  win.once("ready-to-show", () => win.show());
+
+  /* cada aba de site é um <webview>: só http(s), sem scripts privilegiados */
+  win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    if (!/^https?:/i.test(String(params.src || ""))) event.preventDefault();
+  });
+
+  /* links que pedem janela nova: endereços do site continuam aqui dentro,
+     o resto abre no navegador do sistema */
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(SITE_URL)) win.loadURL(url).catch(() => {});
+    else openExternal(url);
+    return { action: "deny" };
+  });
+
+  win.webContents.on("will-navigate", (event, url) => {
+    if (/^https?:/i.test(url) && !url.startsWith(SITE_URL) && !url.startsWith("https://resoluteflow.base44.app")) {
+      /* navegação para fora do site: mantém a janela no ResoluteFlow */
+      if (!/base44\.app/i.test(url)) {
+        event.preventDefault();
+        openExternal(url);
+      }
+    }
+  });
+
+  win.webContents.on("before-input-event", (event, input) => {
+    const key = String(input.key || "").toLowerCase();
+    const mod = input.control || input.meta;
+    if (key === "f12" || (mod && input.shift && key === "i")) {
+      event.preventDefault();
+      win.webContents.toggleDevTools();
+      return;
+    }
+    if (key === "f5" || (mod && key === "r")) {
+      event.preventDefault();
+      if (input.shift) win.webContents.reloadIgnoringCache();
+      else win.webContents.reload();
+    }
+  });
+
+  /* sem conexão: mostra a página de espera, que volta sozinha para o site */
+  win.webContents.on("did-fail-load", (_event, code, _description, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || /^file:/i.test(String(url || ""))) return;
+    win.loadFile(OFFLINE_PAGE).catch(() => {});
+  });
+
+  let timer = null;
+  const persist = () => {
+    clearTimeout(timer);
+    timer = setTimeout(saveBounds, 400);
+  };
+  win.on("resize", persist);
+  win.on("move", persist);
+  win.on("close", () => {
+    clearTimeout(timer);
+    saveBounds();
+  });
+  win.on("closed", () => {
+    win = null;
+  });
+
+  win.loadURL(SITE_URL).catch(() => win.loadFile(OFFLINE_PAGE).catch(() => {}));
+}
+
+function buildMenu() {
+  const isMac = process.platform === "darwin";
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(isMac ? [{ role: "appMenu" }] : []),
+      {
+        label: "Navegar",
+        submenu: [
+          { label: "Recarregar", accelerator: "CmdOrCtrl+R", click: () => win && win.webContents.reload() },
+          { label: "Início do ResoluteFlow", click: () => win && win.loadURL(SITE_URL).catch(() => {}) },
+          { type: "separator" },
+          {
+            label: "Ferramentas do desenvolvedor",
+            accelerator: "F12",
+            click: () => win && win.webContents.toggleDevTools(),
+          },
+          { type: "separator" },
+          isMac ? { role: "close", label: "Fechar" } : { role: "quit", label: "Sair" },
+        ],
+      },
+      {
+        label: "Editar",
+        submenu: [
+          { role: "undo", label: "Desfazer" },
+          { role: "redo", label: "Refazer" },
+          { type: "separator" },
+          { role: "cut", label: "Recortar" },
+          { role: "copy", label: "Copiar" },
+          { role: "paste", label: "Colar" },
+          { role: "selectAll", label: "Selecionar tudo" },
+        ],
+      },
+      {
+        label: "Zoom",
+        submenu: [
+          { role: "zoomIn", label: "Aumentar" },
+          { role: "zoomOut", label: "Diminuir" },
+          { role: "resetZoom", label: "Tamanho normal" },
+        ],
+      },
+    ])
+  );
+}
+
+app.whenReady().then(() => {
+  loadBounds();
+  buildMenu();
+  createWindow();
+  if (process.platform === "darwin" && app.dock) app.dock.setIcon(APP_ICON);
+
+  app.on("activate", () => {
+    if (!win) createWindow();
+  });
+});
+
+/* janela de verdade para um link que pede janela nova dentro de um site */
+function openPopup(url) {
+  const child = new BrowserWindow({
+    width: 1200,
+    height: 820,
+    title: "ResoluteFlow",
+    icon: APP_ICON,
+    backgroundColor: "#05070d",
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: "persist:resoluteflow",
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  child.webContents.setUserAgent(USER_AGENT);
+  child.webContents.setWindowOpenHandler(({ url: next }) => {
+    if (/^https?:/i.test(next)) openPopup(next);
+    return { action: "deny" };
+  });
+  child.loadURL(url).catch(() => {});
+}
+
+app.on("web-contents-created", (_event, contents) => {
+  if (contents.getType() === "webview") {
+    /* link com target=_blank dentro de um site: abre outra janela do app */
+    contents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) openPopup(url);
+      return { action: "deny" };
+    });
+    return;
+  }
+  contents.setWindowOpenHandler(({ url }) => {
+    openExternal(url);
+    return { action: "deny" };
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
