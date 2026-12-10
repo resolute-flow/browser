@@ -7,6 +7,10 @@ const fs = require("node:fs");
    ferramentas, editor, DevTools e cada detalhe são exatamente os do site, sem
    cópia nenhuma que possa ficar para trás. */
 const SITE_URL = process.env.RF_SITE_URL || "https://resoluteflow.base44.app";
+/* a janela avisa pela URL que é o app nativo: com isso o site desenha os
+   endereços no <webview> do Chromium, sem iframe nenhum, mesmo que a ponte do
+   preload não esteja disponível */
+const DESKTOP_ENTRY = `${SITE_URL}${SITE_URL.includes("?") ? "&" : "?"}desktop=1`;
 const OFFLINE_PAGE = path.join(__dirname, "renderer", "index.html");
 /* o ícone que acompanha o app: janela, barra de tarefas, dock e menu */
 const APP_ICON =
@@ -112,6 +116,7 @@ function createWindow() {
 
   if (bounds?.maximized) win.maximize();
   win.webContents.setUserAgent(USER_AGENT);
+
   /* a janela aparece assim que a página pinta; se isso não acontecer em 4s
      (site lento, driver de vídeo), ela aparece do mesmo jeito, nunca some */
   const showTimer = setTimeout(() => {
@@ -175,7 +180,7 @@ function createWindow() {
   win.webContents.on("render-process-gone", (_event, details) => {
     logLine("render-process-gone", details?.reason || "desconhecido");
     if (!win || win.isDestroyed()) return;
-    win.loadURL(SITE_URL).catch(() => win.loadFile(OFFLINE_PAGE).catch(() => {}));
+    win.loadURL(DESKTOP_ENTRY).catch(() => win.loadFile(OFFLINE_PAGE).catch(() => {}));
   });
 
   let timer = null;
@@ -193,7 +198,7 @@ function createWindow() {
     win = null;
   });
 
-  win.loadURL(SITE_URL).catch(() => win.loadFile(OFFLINE_PAGE).catch(() => {}));
+  win.loadURL(DESKTOP_ENTRY).catch(() => win.loadFile(OFFLINE_PAGE).catch(() => {}));
 }
 
 function buildMenu() {
@@ -205,7 +210,7 @@ function buildMenu() {
         label: "Navegar",
         submenu: [
           { label: "Recarregar", accelerator: "CmdOrCtrl+R", click: () => win && win.webContents.reload() },
-          { label: "Início do ResoluteFlow", click: () => win && win.loadURL(SITE_URL).catch(() => {}) },
+          { label: "Início do ResoluteFlow", click: () => win && win.loadURL(DESKTOP_ENTRY).catch(() => {}) },
           { type: "separator" },
           {
             label: "Ferramentas do desenvolvedor",
